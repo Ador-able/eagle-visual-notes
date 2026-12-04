@@ -130,9 +130,13 @@ try {
   await page.waitForFunction(() => document.getElementById('save-state').textContent === '已保存');
   assert.equal((await items()).SINGLE.annotation, longBody);
   assert(await page.locator('.cm-line').count() < longBody.split('\n').length / 2, '源码编辑器只布局可见行');
+  // 固定关闭时尚未同步的状态，避免自动保存先于关窗完成。
+  await control('hangSave', true);
   await page.keyboard.press('Control+End'); await page.keyboard.insertText('关闭前最后输入');
   await page.locator('#window-close').click();
   await until(() => page.isClosed(), '立即关闭');
+  assert.equal((await items()).SINGLE.annotation, longBody);
+  await control('hangSave', false);
   await control('run');
   page = await app.firstWindow(); page.on('pageerror', error => errors.push(error.message));
   await page.waitForFunction(() => document.getElementById('error-text').textContent.includes('已恢复本地草稿'));
