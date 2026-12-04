@@ -93,7 +93,7 @@ try {
   await control('apiAvailable', false);
   await page.keyboard.insertText('接口停用时的正文');
   await until(async () => await page.locator('#save-state').innerText() === '尚未保存', '接口连接失败');
-  assert.match(await page.locator('#error-text').innerText(), /本地保存服务未启动/);
+  assert.match(await page.locator('#error-text').innerText(), /无法连接 Eagle 注释保存接口/);
   assert.equal((await items()).SINGLE.annotation, '单图正文');
   const disconnectedExport = path.join(root, '接口停用时的正文.md');
   await control('dialog', { canceled: false, filePath: disconnectedExport });

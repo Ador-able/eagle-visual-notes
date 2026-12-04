@@ -166,14 +166,15 @@ app.whenReady().then(() => {
     showCount() { return showCount; },
     async run() { await apiReady; openWorkbench(); },
     bounds(bounds) { workbench.setBounds(bounds); },
-    async capture(file) {
+    async capture(file, clip) {
       const contents = workbench.webContents;
       contents.incrementCapturerCount({ width: 0, height: 0 }, true, true);
       try {
         // 隐藏的验收窗口需要完成绘制，再从合成器获取当前画面。
         await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
         await new Promise(resolve => setTimeout(resolve, 100));
-        fs.writeFileSync(file, (await contents.capturePage()).toPNG());
+        const image = clip ? await contents.capturePage(clip) : await contents.capturePage();
+        fs.writeFileSync(file, image.toPNG());
       }
       finally { contents.decrementCapturerCount(true, true); }
     },

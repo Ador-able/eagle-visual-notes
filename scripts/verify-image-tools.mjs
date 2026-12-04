@@ -17,6 +17,7 @@ const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
 const require = createRequire(import.meta.url);
 const app = await electron.launch({ executablePath: require('electron'), args:['scripts/fixtures/main.cjs',root], env });
 const control = (name,...args) => app.evaluate((_,[n,a]) => global.fixture[n](...a), [name,args]);
+const capture = (name, clip) => control('capture', path.resolve('artifacts/verification', name), clip);
 try {
   const raster = await app.evaluate(({nativeImage}) => {
     const buffer=Buffer.alloc(120*80*4,255);
@@ -47,7 +48,10 @@ try {
   const row = await toolbar.locator('button:visible, #zoom').evaluateAll(controls =>
     controls.map(control => {const r=control.getBoundingClientRect(); return r.top+r.height/2;}));
   assert(Math.max(...row)-Math.min(...row) < 2, '色带、导航和五个图片按钮应在同一行');
-  await page.screenshot({path:'artifacts/verification/media-toolbar-compact.png', clip:toolbarBox});
+  await capture('media-toolbar-compact.png', {
+    x: Math.floor(toolbarBox.x), y: Math.floor(toolbarBox.y),
+    width: Math.ceil(toolbarBox.x + toolbarBox.width) - Math.floor(toolbarBox.x), height: toolbarBox.height
+  });
 
   await control('bounds', {width:760,height:480});
   await page.waitForFunction(() => innerWidth === 760);
@@ -64,9 +68,10 @@ try {
   const pop = await page.locator('#media-options').boundingBox();
   assert(pop.x >= min.x && pop.x+pop.width <= min.x+min.width);
   await page.mouse.move(0,0);
-  await page.screenshot({path:'artifacts/verification/media-toolbar-min.png',clip:{
-    x:min.x,y:min.y,width:min.width,height:Math.ceil(pop.y+pop.height-min.y+8)
-  }});
+  await capture('media-toolbar-min.png', {
+    x: Math.floor(min.x), y: Math.floor(min.y),
+    width: Math.ceil(min.x + min.width) - Math.floor(min.x), height: Math.ceil(pop.y + pop.height + 8) - Math.floor(min.y)
+  });
   await page.locator('.palette-swatch').last().click();
   await page.locator('#color-panel').waitFor();
   await page.keyboard.press('Escape');
@@ -155,8 +160,7 @@ try {
   const cropBox=await page.locator('.cropper-face').boundingBox();
   await page.mouse.move(cropBox.x+cropBox.width/2,cropBox.y+cropBox.height/2);
   await page.mouse.down(); await page.mouse.move(cropBox.x+cropBox.width/2+10,cropBox.y+cropBox.height/2+5,{steps:3}); await page.mouse.up();
-  await mkdir('artifacts/verification',{recursive:true});
-  await page.screenshot({path:'artifacts/verification/image-tools-crop.png'});
+  await capture('image-tools-crop.png');
   await page.locator('#crop-save').click();
   assert.deepEqual(await readFile(items.png.filePath),flipped);
   await page.locator('#crop-copy').click();
@@ -170,7 +174,7 @@ try {
   await control('dialog',{response:1}); await page.locator('#crop-save').click();
   await page.waitForFunction(()=>document.querySelector('#image').naturalWidth===50);
   assert.equal((await state()).png.annotation,items.png.annotation);
-  await page.screenshot({path:'artifacts/verification/image-tools.png'});
+  await capture('image-tools.png');
   await page.locator('#crop').click();
   await page.waitForSelector('.cropper-face');
   await page.keyboard.press('Escape');
