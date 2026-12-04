@@ -26,17 +26,18 @@ export class RichNoteEditor {
   private replacing = false;
   private editable = true;
   private text = "";
+  private changed = false;
   private images?: NoteImageContext;
   private linkDialog = $<HTMLDialogElement>("link-dialog");
 
-  constructor(parent: HTMLElement, onChange: (text: string) => void) {
-    // 同步接收正文变化，立即切换模式或图片时也能保存最后一次输入。
-    const changes = $prose((ctx) => new Plugin({
+  constructor(parent: HTMLElement, onChange: () => void) {
+    // 输入只标记变化，保存或离开编辑器时再转换全文。
+    const changes = $prose(() => new Plugin({
       view: () => ({
         update: (view, previous) => {
           if (this.replacing || view.state.doc.eq(previous.doc)) return;
-          this.text = ctx.get(serializerCtx)(view.state.doc);
-          onChange(this.text);
+          this.changed = true;
+          onChange();
         },
       }),
     }));
@@ -94,6 +95,13 @@ export class RichNoteEditor {
   }
   get view() { return this.editor.ctx.get(editorViewCtx); }
   get hasFocus() { return this.editor.status === EditorStatus.Created && this.view.hasFocus(); }
+  getText() {
+    if (this.changed) {
+      this.text = this.editor.ctx.get(serializerCtx)(this.view.state.doc);
+      this.changed = false;
+    }
+    return this.text;
+  }
   setText(text: string, reset = false) {
     if (!reset && text === this.text) return;
     this.linkDialog.close();
@@ -102,9 +110,11 @@ export class RichNoteEditor {
       // 重建文档会清空撤销历史，避免将上一张图片的内容撤销回来。
       this.editor.action(replaceAll(text, true));
       this.text = text;
+      this.changed = false;
     } finally { this.replacing = false; }
   }
   setEditable(value: boolean) {
+    if (value === this.editable) return;
     this.editable = value;
     if (this.editor.status === EditorStatus.Created)
       this.view.setProps({ editable: () => this.editable });

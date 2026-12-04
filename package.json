@@ -10,7 +10,10 @@
     "package": "npm run check && npm run build && node scripts/package.mjs",
     "verify": "node scripts/verify.mjs",
     "verify:zoom": "node scripts/verify-zoom.mjs",
-    "verify:groups": "node scripts/verify-groups.mjs"
+    "verify:groups": "node scripts/verify-groups.mjs",
+    "verify:image-tools": "node scripts/verify-image-tools.mjs",
+    "verify:long-notes": "node scripts/verify-long-notes.mjs",
+    "verify:close": "node scripts/verify-close.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "6.11.1",
@@ -19,11 +22,14 @@
     "@codemirror/search": "6.7.2",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.43.15",
+    "@imagemagick/magick-wasm": "0.0.46",
     "@jaames/iro": "5.5.2",
     "@lezer/highlight": "1.2.5",
     "@milkdown/kit": "7.23.0",
     "@panzoom/panzoom": "4.6.2",
+    "cropperjs": "1.6.2",
     "markdown-it": "15.0.3",
+    "piexifjs": "1.0.6",
     "write-file-atomic": "5.0.1"
   },
   "devDependencies": {

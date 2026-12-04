@@ -48,6 +48,10 @@ export class GroupView {
     else $("group-preview").replaceChildren();
   }
 
+  refreshThumbnail(item: EagleItem) {
+    const image = $("group-members").querySelector<HTMLImageElement>(`button[data-item="${CSS.escape(item.id)}"] img`);
+    if (image) image.src = fileURL(item.thumbnailPath || item.filePath) + "?v=" + Date.now();
+  }
   render(doc: NoteDocument | null) {
     this.menu.hidden = true;
     const gallery = $("group-members");

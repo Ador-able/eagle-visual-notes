@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const writeFileAtomic = require('write-file-atomic');
+const { createServer } = require('node:http');
 
 // 验收夹具只替代 Eagle 边界，页面、编辑器、文件写入与打包产物均使用真实实现。
 const root = process.argv.at(-1);
@@ -19,15 +20,68 @@ let readFailure = '';
 let delay = 0;
 let selectionPause;
 let reloaded;
+let apiPort;
+let saveCount = 0;
+let hangSave = false;
+let showCount = 0;
 const dialogs = [];
 const persist = () => writeFileAtomic.sync(path.join(root, 'state.json'), JSON.stringify(state, null, 2));
-const snapshot = () => ({ library: state.library, selected: state.selected, theme: state.theme });
+const snapshot = () => ({ library: state.library, selected: state.selected, theme: state.theme, apiPort });
+
+async function save(args) {
+  saveCount++;
+  if (typeof failure === 'string' && failure) throw new Error(failure);
+  if (failure && failure.id === args.id) throw new Error(failure.message);
+  if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+  const item = state.libraries[state.library][args.id];
+  if (!item) throw new Error('素材不存在');
+  if (args.star !== undefined) item.star = args.star;
+  item.annotation = args.annotation;
+  persist();
+  return item;
+}
+// 真实 HTTP 边界使用随机本地端口，验收不访问个人 Eagle 素材库。
+const api = createServer(async (req, res) => {
+  try {
+    if (req.method === 'GET' && req.url === '/api/application/info') {
+      res.end(JSON.stringify({ data: { preferences: { habits: { imageRotateMode: state.rotationMode || 'preview' } } } }));
+      return;
+    }
+    if (req.method !== 'POST' || req.url !== '/api/item/update') throw new Error('未知接口');
+    let text = '';
+    // 模拟宿主逐块解码，分片边界可以落在 UTF-8 字符中间。
+    for await (const chunk of req)
+      for (let offset = 0; offset < chunk.length; offset += 17)
+        text += chunk.subarray(offset, offset + 17).toString('utf8');
+    if (hangSave) return;
+    const data = await save(JSON.parse(text));
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: 'success', data }));
+  } catch (error) {
+    res.writeHead(500, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: 'error', data: error.message }));
+  }
+});
+const apiReady = new Promise(resolve => api.listen(0, '127.0.0.1', () => {
+  apiPort = api.address().port;
+  resolve();
+}));
 
 function send(event, value) {
   if (workbench && !workbench.isDestroyed()) workbench.webContents.send('fixture-event', event, value);
 }
 ipcMain.handle('fixture-call', async (event, method, args) => {
   const win = BrowserWindow.fromWebContents(event.sender);
+  if (method === 'replaceFile' || method === 'addFromPath') {
+    const items = state.libraries[state.library];
+    const id = args.id || '裁剪副本';
+    const filePath = args.id ? items[id].filePath : path.join(root, id + path.extname(args.file));
+    fs.copyFileSync(args.file, filePath);
+    const size = require('electron').nativeImage.createFromPath(filePath).getSize();
+    items[id] = { annotation: '', ...items[id], ...args.options, id, filePath, thumbnailPath: filePath, ext: path.extname(filePath).slice(1), ...size };
+    persist();
+    return args.id ? true : id;
+  }
   if (method === 'selected') {
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     const selected = state.selected.map(id => state.libraries[state.library][id]).filter(Boolean);
@@ -46,14 +100,9 @@ ipcMain.handle('fixture-call', async (event, method, args) => {
   }
   if (method === 'byId') return state.libraries[state.library][args];
   if (method === 'save') {
-    if (typeof failure === 'string' && failure) throw new Error(failure);
-    if (failure && failure.id === args.id) throw new Error(failure.message);
-    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-    const item = state.libraries[state.library][args.id];
-    if (!item) throw new Error('素材不存在');
-    item.annotation = args.annotation;
-    persist();
-    return;
+    // Eagle 插件保存入口对超长注释不会结束 Promise。
+    if (args.annotation.length > 10000) return new Promise(() => {});
+    return save(args);
   }
   if (method === 'select') { state.selected = args; persist(); send('snapshot', snapshot()); return true; }
   if (method === 'folders') return state.folders.map(id => ({ id }));
@@ -61,6 +110,7 @@ ipcMain.handle('fixture-call', async (event, method, args) => {
   if (method === 'window') {
     const [name, value] = args;
     if (name === 'show') {
+      showCount++;
       win.webContents.send('fixture-event', 'show');
       reloaded?.();
       reloaded = undefined;
@@ -89,6 +139,13 @@ function openWorkbench() {
 }
 app.whenReady().then(() => {
   global.fixture = {
+    saveCount: () => saveCount,
+    rotationMode(value) { state.rotationMode = value; },
+    hangSave(value) { hangSave = value; },
+    async apiAvailable(value) {
+      if (value) await new Promise(resolve => api.listen(apiPort, '127.0.0.1', resolve));
+      else await new Promise(resolve => api.close(resolve));
+    },
     select(ids) { state.selected = ids; persist(); send('snapshot', snapshot()); },
     library(library, ids) { state.library = library; state.selected = ids; persist(); send('snapshot', snapshot()); send('library', library); },
     annotation(id, text) { state.libraries[state.library][id].annotation = text; persist(); },
@@ -105,7 +162,9 @@ app.whenReady().then(() => {
     // 工作台恢复窗口尺寸并显示后，才继续验收后续交互。
     reload() { return new Promise(resolve => { reloaded = resolve; workbench.reload(); }); },
     hide() { workbench.webContents.send('fixture-event', 'hide'); },
-    run: openWorkbench,
+    close() { workbench.close(); },
+    showCount() { return showCount; },
+    async run() { await apiReady; openWorkbench(); },
     bounds(bounds) { workbench.setBounds(bounds); },
     async capture(file) {
       const contents = workbench.webContents;

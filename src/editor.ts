@@ -32,7 +32,7 @@ export class NoteEditor {
   private editable = new Compartment();
   private replacing = false;
   private extensions: Extension;
-  constructor(parent: HTMLElement, onChange: (text: string) => void) {
+  constructor(parent: HTMLElement, onChange: () => void) {
     this.extensions = [
       markdown(),
       history(),
@@ -63,11 +63,12 @@ export class NoteEditor {
       }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !this.replacing)
-          onChange(update.state.doc.toString());
+          onChange();
       }),
     ];
     this.view = new EditorView({ parent, extensions: this.extensions });
   }
+  getText() { return this.view.state.doc.toString(); }
   setText(text: string) {
     this.replacing = true;
     // 每张图片独立建立编辑历史，撤销不会带入上一张图片的内容。
@@ -77,6 +78,7 @@ export class NoteEditor {
     this.replacing = false;
   }
   setEditable(value: boolean) {
+    if (value === this.view.state.facet(EditorView.editable)) return;
     this.view.dispatch({
       effects: this.editable.reconfigure(EditorView.editable.of(value)),
     });

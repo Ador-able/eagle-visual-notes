@@ -204,11 +204,9 @@ try {
   await new Promise(resolve => setTimeout(resolve, 1000));
   assert.equal(await content.innerText(), '保存失败时仍显示待保存内容');
   assert.equal((await state()).libraries[libraryA].B.annotation, '原生窗口更新内容');
-  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage)), ['visual-notes-settings']);
-  await page.locator('#window-close').click();
-  assert.equal(page.isClosed(), false);
+  assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('visual-notes-draft:')).length), 1);
   assert.equal(await content.innerText(), '保存失败时仍显示待保存内容');
-  pass('保存失败时保留窗口内容、显示错误并暂停切图，不另存笔记数据');
+  pass('保存失败时保留窗口内容和本地草稿、显示错误并暂停切图');
 
   await control('failure', '');
   await page.locator('#retry').click();
@@ -291,13 +289,13 @@ try {
   pass('字号、行距和分栏比例重新打开后恢复');
 
   const before = await page.locator('#reading').boundingBox();
-  const beforeZoom = await page.locator('#image').getAttribute('style');
+  const beforeZoom = await page.locator('#image').boundingBox();
   const stage = await page.locator('#media-stage').boundingBox();
   await page.mouse.move(stage.x + stage.width / 2, stage.y + stage.height / 2);
   await page.keyboard.down('Control');
   await page.mouse.wheel(0, -450);
   await page.keyboard.up('Control');
-  await until(async () => (await page.locator('#image').getAttribute('style')) !== beforeZoom, '滚轮缩放');
+  await until(async () => (await page.locator('#image').boundingBox()).width > beforeZoom.width, '滚轮缩放');
   const zoom = await page.locator('#zoom').innerText();
   assert.notEqual(zoom, '');
   await page.mouse.down(); await page.mouse.move(stage.x + stage.width / 2 + 70, stage.y + stage.height / 2 + 40); await page.mouse.up();

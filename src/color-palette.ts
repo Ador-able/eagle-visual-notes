@@ -133,6 +133,7 @@ export class ColorPalette {
 
   private position() {
     if (this.panel.hidden || !this.active) return;
+    if (!this.active.getClientRects().length) { this.close(); return; }
     const rect = this.active.getBoundingClientRect();
     const top = rect.bottom + 10;
     const size = Math.max(100, Math.min(220, innerHeight - top - 230));

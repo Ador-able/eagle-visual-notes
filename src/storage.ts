@@ -3,6 +3,7 @@ import { isMedia } from "./shared";
 import { writeText } from "./files";
 import { randomUUID } from "crypto";
 import { parseNote, serializeNote, type NoteGroup } from "./note-group";
+import { saveAnnotation } from "./annotation-api";
 
 export interface NoteDocument {
   library: string;
@@ -94,8 +95,7 @@ export async function saveNote(doc: NoteDocument) {
     for (const item of members) {
       requireLibrary(doc.library);
       if ((item.annotation || "") !== annotation) {
-        item.annotation = annotation;
-        await item.save();
+        await saveAnnotation(item, annotation);
       }
       requireLibrary(doc.library);
       completed++;
@@ -105,8 +105,7 @@ export async function saveNote(doc: NoteDocument) {
       const item = await eagle.item.getById(doc.clearIds[0]);
       requireLibrary(doc.library);
       if (item && !item.isDeleted) {
-        item.annotation = "";
-        await item.save();
+        await saveAnnotation(item, "");
         requireLibrary(doc.library);
       }
       doc.clearIds.shift();
@@ -117,8 +116,7 @@ export async function saveNote(doc: NoteDocument) {
       completed = 0;
       for (const item of members) {
         requireLibrary(doc.library);
-        item.annotation = finalAnnotation;
-        await item.save();
+        await saveAnnotation(item, finalAnnotation);
         requireLibrary(doc.library);
         completed++;
       }
@@ -202,8 +200,8 @@ export async function restoreLibrary(library: string, source: string) {
       skipped++;
       continue;
     }
-    item.annotation = value.annotation;
-    await item.save();
+    await saveAnnotation(item, value.annotation);
+    requireLibrary(library);
     restored++;
   }
   return { restored, skipped, missing };

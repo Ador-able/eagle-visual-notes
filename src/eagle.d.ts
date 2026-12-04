@@ -11,9 +11,14 @@ interface EagleItem {
   annotation: string;
   width: number;
   height: number;
+  tags: string[];
+  folders: string[];
+  url: string;
+  star: number;
+  save(): Promise<boolean>;
+  replaceFile(path: string): Promise<boolean | void>;
   palettes?: EaglePalette[];
   isDeleted?: boolean;
-  save(): Promise<void>;
 }
 interface Bounds {
   x: number;
@@ -22,6 +27,7 @@ interface Bounds {
   height: number;
 }
 declare const eagle: {
+  plugin: { path: string };
   onPluginCreate(callback: () => void): void;
   onPluginRun(callback: () => void): void;
   onPluginShow(callback: () => void): void;
@@ -36,6 +42,7 @@ declare const eagle: {
   };
   library: { path: string };
   item: {
+    addFromPath(path: string, options: { name: string; tags: string[]; folders: string[]; website: string }): Promise<string>;
     getSelected(): Promise<EagleItem[]>;
     get(options: {
       ids?: string[];

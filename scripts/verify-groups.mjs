@@ -113,13 +113,12 @@ try {
   await paste('# 中断后的新稿\n\n采用这一份。');
   await page.locator('#error:not([hidden])').waitFor();
   await control('failure', ''); await restart();
-  await page.locator('#group-choice:not([hidden])').waitFor();
+  await page.waitForFunction(() => document.getElementById('error-text').textContent.includes('已恢复本地草稿'));
   const beforeChoice = await items();
-  await page.locator('#group-source').selectOption('0');
-  assert.match(await page.locator('#group-preview').innerText(), /中断后的新稿/);
+  assert.match(await rich.innerText(), /中断后的新稿/);
   assert.deepEqual(await items(), beforeChoice);
-  await page.locator('#group-adopt').click(); await shared(ids, '# 中断后的新稿');
-  pass('中断后重开显示不同正文，预览不写入，采用后才统一同步');
+  await page.locator('#retry').click(); await shared(ids, '# 中断后的新稿');
+  pass('中断后重开恢复完整草稿，检查正文时不写入，重试后统一同步');
 
   const beforeReadFailure = await items();
   await control('readFailure', '模拟读取失败');
@@ -145,6 +144,8 @@ try {
   assert.match(await page.locator('#error-text').innerText(), /1 张待清空/);
   assert.deepEqual(groupOf((await items()).A.annotation).removed, ['D']);
   await control('failure', ''); await restart();
+  await page.waitForFunction(() => document.getElementById('error-text').textContent.includes('已恢复本地草稿'));
+  await page.locator('#retry').click();
   await shared(['A', 'B', 'C'], '# 中断后的新稿');
   assert.equal((await items()).D.annotation, '');
   assert(!groupOf((await items()).A.annotation).removed);

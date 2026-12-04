@@ -8,6 +8,7 @@ import {
   renderMarkdown,
 } from "./shared";
 import { writeText } from "./files";
+import { loadDraft, storeDraft } from "./drafts";
 import { NoteEditor } from "./editor";
 import { RichNoteEditor } from "./rich-editor";
 import { MediaView } from "./media-view";
@@ -24,6 +25,9 @@ import {
   removeMember,
   type NoteDocument,
 } from "./storage";
+
+// 关闭不参与操作队列，也不以保存、窗口状态或初始化成功为前提。
+$("window-close").onclick = () => window.close();
 
 type NoteMode = "read" | "rich" | "source";
 interface Settings {
@@ -62,14 +66,43 @@ let selectionKey = "";
 let analysisRequest = 1;
 let consumedAnalysisRequest = 0;
 let imageContextKey = "";
-function noteChanged(text: string) {
+let inputPending = false;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let maxSaveTimer: ReturnType<typeof setTimeout> | undefined;
+function clearSaveTimers() {
+  clearTimeout(saveTimer);
+  clearTimeout(maxSaveTimer);
+  saveTimer = maxSaveTimer = undefined;
+}
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  const save = () => void flush(false).catch(showError);
+  saveTimer = setTimeout(save, 500);
+  // 持续输入也定期保存，避免一直等待停笔。
+  maxSaveTimer ??= setTimeout(save, 3000);
+}
+function noteChanged() {
   if (!current || switching) return;
-  current.text = text;
-  $("word-count").textContent =
-    `${text.replace(/\s/g, "").length.toLocaleString()} 字符`;
+  inputPending = true;
   editVersion++;
-  $("save-state").textContent = "正在保存…";
-  void flush().catch(showError);
+  if (!savePromise) $("save-state").textContent = "待保存";
+  scheduleSave();
+}
+function collectInput() {
+  if (!current || !inputPending) return;
+  current.text = settings.mode === "rich" ? richEditor.getText() : editor.getText();
+  inputPending = false;
+  $("word-count").textContent =
+    `${current.text.replace(/\s/g, "").length.toLocaleString()} 字符`;
+}
+function retainDraft() {
+  try {
+    collectInput();
+    if (current) storeDraft(current);
+  } catch (error) {
+    console.error("本地草稿保留失败", error);
+    showError(new Error("本地草稿无法保留，请导出当前笔记。"));
+  }
 }
 const editor = new NoteEditor($("editor"), noteChanged);
 const richEditor = new RichNoteEditor($("rich-editor"), noteChanged);
@@ -99,9 +132,9 @@ const groupView = new GroupView(
     await flush();
     if (!current.group || current.members.length < 2 || !current.members.some(item => item.id === id)) return;
     removeMember(current, id);
-    await eagle.item.select([current.item.id]);
+    if (!await eagle.item.select([current.item.id])) throw new Error("Eagle 未能切换到剩余素材，请重试。");
+    selectionKey = JSON.stringify([current.library, [current.item.id]]);
     present(current, "", await mediaView.prepare(current.item));
-    selectionKey = "";
     await flush();
   }),
   text => void action(async () => {
@@ -203,11 +236,13 @@ function present(
   commitMedia?: () => void,
 ) {
   current = doc;
+  inputPending = false;
   groupView.render(doc);
   updateNoteImages();
   colorPalette.update(doc?.item);
-  editor.setText(doc?.text || "");
-  richEditor.setText(doc?.text || "", true);
+  // 隐藏的编辑器保持空文档，进入对应模式时才解析正文。
+  editor.setText(settings.mode === "source" ? doc?.text || "" : "");
+  richEditor.setText(settings.mode === "rich" ? doc?.text || "" : "", true);
   document.title = doc ? `${doc.item.name} — 视觉笔记` : "视觉笔记";
   $("window-title").textContent = doc?.item.name || "视觉笔记";
   $("media-meta").textContent = doc
@@ -231,23 +266,32 @@ function present(
   updateMode();
 }
 
-async function flush() {
-  if (savePromise) return savePromise;
+async function flush(drain = true): Promise<void> {
+  clearSaveTimers();
+  collectInput();
+  retainDraft();
+  if (savePromise) {
+    await savePromise;
+    if (drain) await flush();
+    return;
+  }
   const doc = current;
   if (!doc || doc.choices.length) return;
   if (!needsSave(doc)) {
     saveBlocked = false;
-    $("save-state").textContent = "";
+    if ($("save-state").textContent === "待保存") $("save-state").textContent = "";
     return;
   }
+  $("save-state").textContent = "正在保存…";
   savePromise = (async () => {
     try {
-      // 写入期间继续输入时，按顺序保存到最新文本。
-      while (needsSave(doc)) {
+      // 自动保存每轮合并一次；离开笔记时等待所有新输入写完。
+      do {
+        collectInput();
         await saveNote(doc);
-      }
+      } while (drain && (inputPending || needsSave(doc)));
       saveBlocked = false;
-      $("save-state").textContent = "已保存";
+      $("save-state").textContent = inputPending || needsSave(doc) ? "待保存" : "已保存";
       updateMedia(doc);
       clearError();
     } catch (error) {
@@ -256,6 +300,8 @@ async function flush() {
       throw error;
     } finally {
       savePromise = null;
+      retainDraft();
+      if (!saveBlocked && (inputPending || needsSave(doc))) scheduleSave();
     }
   })();
   return savePromise;
@@ -274,7 +320,7 @@ async function syncSelection() {
     const key = JSON.stringify([library, selected.map(item => item.id)]);
     const sameSelection = key === selectionKey;
     // 保存中的轮询结果不能覆盖窗口内的新输入。
-    if (sameSelection && current && (wasSaving || savePromise || needsSave(current) && !current.choices.length || version !== editVersion)) return;
+    if (sameSelection && current && (inputPending || wasSaving || savePromise || needsSave(current) && !current.choices.length || version !== editVersion)) return;
     if (!sameSelection) await flush();
     const valid = selected.length > 0 && selected.every(isMedia);
     const unlinkedSelection = valid && selected.length > 1 && selected.every(item => !parseNote(item.annotation || "", item.id).group);
@@ -282,7 +328,8 @@ async function syncSelection() {
     const requested = request !== consumedAnalysisRequest;
     consumedAnalysisRequest = request;
     const openGroup = !unlinkedSelection || requested || sameSelection && !!current?.group;
-    const doc = valid && openGroup ? await loadNote(library, selected) : null;
+    const draft = valid && !sameSelection ? await loadDraft(library, selected) : null;
+    const doc = draft || (valid && openGroup ? await loadNote(library, selected) : null);
     if (library !== eagle.library.path || version !== editVersion || savePromise) return;
     if (sameSelection && current && doc && current.snapshot === doc.snapshot &&
       (current.choices.length || JSON.stringify(current.group) === JSON.stringify(doc.group) && !doc.syncRequired)) {
@@ -300,6 +347,12 @@ async function syncSelection() {
       if (library !== eagle.library.path || key !== JSON.stringify([library, latest.map(item => item.id)])) return;
       selectionKey = key;
       present(doc, unlinkedSelection && !openGroup ? `已选择 ${selected.length} 张素材，请在 Eagle 中点击分析` : selected.length ? "请选择图片或视频素材" : "在 Eagle 中选择图片或视频", commitMedia);
+      if (draft) {
+        saveBlocked = true;
+        $("save-state").textContent = "尚未保存";
+        showError(new Error("已恢复本地草稿，请检查正文后重试保存。"));
+        return;
+      }
       if (doc && !doc.choices.length) await flush();
       clearError();
     } finally {
@@ -407,13 +460,13 @@ function onAction(id: string, operation: () => Promise<void>) {
 
 async function navigate(direction: number) {
   if (!current) return;
-  await flush();
   if (current.group) {
     const index = current.members.findIndex(item => item.id === current!.item.id);
     const target = current.members[index + direction];
     if (target) await previewMember(target.id);
     return;
   }
+  await flush();
   const library = current.library;
   if (library !== eagle.library.path)
     throw new Error("素材库已切换，请等待笔记同步。");
@@ -441,6 +494,7 @@ async function navigate(direction: number) {
   notice("");
 }
 async function exportCurrent() {
+  collectInput();
   const doc = current;
   if (!doc) return;
   const result = await eagle.dialog.showSaveDialog({
@@ -456,11 +510,10 @@ async function exportCurrent() {
 
 onAction("previous", () => navigate(-1));
 onAction("next", () => navigate(1));
-onAction("retry", async () => {
+$("retry").onclick = () => {
   saveBlocked = false;
-  await flush();
-  if (!saveBlocked) clearError();
-});
+  void flush(false).catch(showError);
+};
 // 保存尚未返回时，仍可导出窗口内的文本。
 let exporting = false;
 $("export-note").addEventListener("click", () => {
@@ -472,21 +525,17 @@ $("export-note").addEventListener("click", () => {
 onAction("open-media", async () => {
   if (current) await eagle.shell.openPath(current.item.filePath);
 });
-onAction("window-minimize", async () => {
+$("window-minimize").onclick = () => {
   mediaView.pause();
-  await eagle.window.minimize();
-});
-onAction("window-maximize", async () => {
+  void eagle.window.minimize().catch(showError);
+};
+async function toggleMaximize() {
   if (await eagle.window.isFullScreen()) await eagle.window.setFullScreen(false);
   else if (await eagle.window.isMaximized()) await eagle.window.unmaximize();
   else await eagle.window.maximize();
   await rememberWindow();
-});
-onAction("window-close", async () => {
-  await flush();
-  await rememberWindow();
-  window.close();
-});
+}
+$("window-maximize").onclick = () => void toggleMaximize().catch(showError);
 onAction("fullscreen", async () => {
   await eagle.window.setFullScreen(!(await eagle.window.isFullScreen()));
   await rememberWindow();
@@ -528,12 +577,45 @@ onAction("restore", async () => {
     );
   }
 });
-$("fit").onclick = () => mediaView.fit();
+$("fit").onclick = () => mediaView.toggleFit();
 $("actual").onclick = () => mediaView.actual();
+function editImage(operation: () => Promise<EagleItem | undefined | void>) {
+  const target = current?.item;
+  return action(async () => {
+    if (!target || target !== current?.item) return;
+    const updated = await operation();
+    if (!updated || !current || current.item.id !== updated.id) return;
+    current.item = updated;
+    current.members = current.members.map(item => item.id === updated.id ? updated : item);
+    updateMedia(current);
+    groupView.refreshThumbnail(updated);
+  });
+}
+let orientationEdits = Promise.resolve();
+for (const op of ["rotate", "flip"] as const) {
+  $(op).onclick = event => {
+    const doc = current;
+    if (!doc) return;
+    const id = doc.item.id;
+    // 连点时按点击顺序写入，每步都以同一张图片的最新方向为准。
+    orientationEdits = orientationEdits.then(() => {
+      if (current === doc && doc.item.id === id && doc.library === eagle.library.path)
+        return editImage(() => mediaView.orient(op, event.shiftKey));
+    });
+  };
+}
+$("crop").onclick = () => { if (!actionBusy && !switching) mediaView.startCrop(); };
+$("crop-cancel").onclick = () => { if (!actionBusy) mediaView.cancelCrop(); };
+$("crop-save").onclick = () => editImage(() => mediaView.saveCrop(false));
+$("crop-copy").onclick = () => editImage(async () => {
+  await mediaView.saveCrop(true);
+  notice("已另存为 Eagle 素材");
+});
 for (const mode of ["read", "rich", "source"] as const) {
   $(`${mode}-mode`).onclick = () => {
     if (!current || current.choices.length || switching || actionBusy) return;
     try {
+      collectInput();
       if (mode === "rich") richEditor.setText(current.text);
       if (mode === "source" && editor.view.state.doc.toString() !== current.text)
         editor.setText(current.text);
@@ -633,10 +715,21 @@ divider.addEventListener("keydown", (event) => {
   }
 });
 const moreMenu = $<HTMLDetailsElement>("more-menu");
+const mediaOptions = $("media-options");
+const mediaToggle = $("media-options-toggle");
+mediaToggle.onclick = () => {
+  mediaToggle.setAttribute("aria-expanded", String(mediaToggle.getAttribute("aria-expanded") !== "true"));
+};
+new ResizeObserver(() => {
+  if (!mediaToggle.getClientRects().length) mediaToggle.setAttribute("aria-expanded", "false");
+}).observe(mediaToggle);
 // 菜单关闭不拦截点击，用户可直接继续操作图片或正文。
 for (const name of ["pointerdown", "focusin"])
   document.addEventListener(name, (event) => {
-    if (!moreMenu.contains(event.target as Node)) moreMenu.open = false;
+    const target = event.target as Node;
+    if (!moreMenu.contains(target)) moreMenu.open = false;
+    if (!mediaOptions.contains(target) && !mediaToggle.contains(target) && !$("color-panel").contains(target))
+      mediaToggle.setAttribute("aria-expanded", "false");
   });
 window.addEventListener("blur", () => { moreMenu.open = false; });
 window.addEventListener("resize", () => {
@@ -644,6 +737,15 @@ window.addEventListener("resize", () => {
 });
 document.addEventListener("keydown", (event) => {
   if ($<HTMLDialogElement>("link-dialog").open) return;
+  if (event.key === "Escape" && !event.defaultPrevented && mediaToggle.getAttribute("aria-expanded") === "true") {
+    mediaToggle.setAttribute("aria-expanded", "false");
+    mediaToggle.focus();
+    return;
+  }
+  if (!$("crop-tools").hidden && event.key === "Escape" && !actionBusy) {
+    mediaView.cancelCrop();
+    return;
+  }
   if (
     (event.ctrlKey || event.metaKey) &&
     event.key.toLowerCase() === "z" &&
@@ -701,15 +803,9 @@ eagle.onPluginShow(() => {
   if (ready) void syncSelection().catch(showError);
 });
 eagle.onPluginHide(() => {
+  visible = false;
   mediaView.pause();
-  void (async () => {
-    await rememberWindow();
-    visible = false;
-    await flush();
-  })().catch((error) => {
-    showError(error);
-    void eagle.window.show();
-  });
+  void flush().catch(showError);
 });
 eagle.onLibraryChanged(() => {
   if (visible) void syncSelection().catch(showError);
@@ -720,14 +816,10 @@ eagle.onPluginBeforeExit(() => {
   disposed = true;
   clearTimeout(tickTimer);
   clearTimeout(noticeTimer);
+  clearSaveTimers();
 });
-window.addEventListener("beforeunload", (event) => {
-  mediaView.pause();
-  if (!current || !needsSave(current) || current.choices.length) return;
-  event.preventDefault();
-  event.returnValue = false as unknown as string;
-  void flush().catch(showError);
-});
+// 系统关闭同样不拦截；只尽力保留正文，不等待 Eagle 或弹出确认。
+window.addEventListener("beforeunload", retainDraft);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) mediaView.pause();
 });

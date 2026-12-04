@@ -45,6 +45,12 @@ jobs:
         run: npm run verify
       - name: 运行组分析验收
         run: npm run verify:groups
+      - name: 运行图片工具验收
+        run: npm run verify:image-tools
+      - name: 运行长笔记验收
+        run: npm run verify:long-notes
+      - name: 运行异常关闭验收
+        run: npm run verify:close
       - name: 发布新版本
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: bash
