@@ -3,10 +3,9 @@ import {
   applyTheme,
   bindLinks,
   errorMessage,
-  isMedia,
-  isVideo,
   renderMarkdown,
 } from "./shared";
+import { isMedia } from "./media-formats";
 import { writeText } from "./files";
 import { loadDraft, storeDraft } from "./drafts";
 import { NoteEditor } from "./editor";
@@ -119,7 +118,7 @@ function editorHasFocus() {
 }
 const mediaView = new MediaView(
   $("media-stage"),
-  $("image"),
+  $("image-frame"),
   $("zoom"),
   $("media-message"),
   $("open-media"),
@@ -155,25 +154,32 @@ function imageContext(): NoteImageContext {
     select: id => void action(() => previewMember(id)),
   };
 }
-function updateNoteImages() {
+function syncNoteImageContext() {
   const images = imageContext();
   const key = JSON.stringify([current?.library, images.members.map(item => [item.id, item.name]), images.showGroupImages]);
-  if (key === imageContextKey) return;
+  if (key === imageContextKey) return false;
   imageContextKey = key;
   richEditor.setImageContext(images);
-  if (current && settings.mode === "read") renderMarkdown($("reading"), current.text, images);
   groupView.renderPreview();
+  return true;
 }
 
-function updateMedia(doc: NoteDocument) {
-  colorPalette.update(doc.item);
-  const title = doc.group ? `组分析 · ${doc.members.length} 张` : doc.item.name;
-  document.title = `${title} — 视觉笔记`;
+function renderReading() {
+  if (current && settings.mode === "read") renderMarkdown($("reading"), current.text, imageContext());
+}
+
+function updateNoteImages() {
+  if (syncNoteImageContext()) renderReading();
+}
+
+function updateMedia(doc: NoteDocument | null) {
+  const item = doc?.item;
+  colorPalette.update(item);
+  const title = doc?.group ? `组分析 · ${doc.members.length} 张` : item?.name ?? "视觉笔记";
+  document.title = doc ? `${title} — 视觉笔记` : title;
   $("window-title").textContent = title;
-  $("media-meta").textContent = `${doc.item.width} × ${doc.item.height}`;
-  for (const id of ["fit", "actual", "zoom"]) $(id).hidden = isVideo(doc.item);
+  $("media-meta").textContent = item ? `${item.width} × ${item.height}` : "";
   groupView.render(doc);
-  updateNoteImages();
 }
 
 async function previewMember(id: string) {
@@ -227,7 +233,7 @@ function updateMode() {
     $(`${mode}-mode`).setAttribute("aria-pressed", String(settings.mode === mode));
     $<HTMLButtonElement>(`${mode}-mode`).disabled = !available;
   }
-  if (current && settings.mode === "read") renderMarkdown($("reading"), current.text, imageContext());
+  renderReading();
   if (current && settings.mode === "source") editor.view.requestMeasure();
 }
 function present(
@@ -237,17 +243,12 @@ function present(
 ) {
   current = doc;
   inputPending = false;
-  groupView.render(doc);
-  updateNoteImages();
-  colorPalette.update(doc?.item);
+  updateMedia(doc);
+  // 先同步配图上下文，再载入正文并渲染阅读模式。
+  syncNoteImageContext();
   // 隐藏的编辑器保持空文档，进入对应模式时才解析正文。
   editor.setText(settings.mode === "source" ? doc?.text || "" : "");
   richEditor.setText(settings.mode === "rich" ? doc?.text || "" : "", true);
-  document.title = doc ? `${doc.item.name} — 视觉笔记` : "视觉笔记";
-  $("window-title").textContent = doc?.item.name || "视觉笔记";
-  $("media-meta").textContent = doc
-    ? `${doc.item.width} × ${doc.item.height}`
-    : "";
   $("word-count").textContent = doc
     ? `${doc.text.replace(/\s/g, "").length.toLocaleString()} 字符`
     : "";
@@ -255,12 +256,8 @@ function present(
   $("navigation-scope").textContent = "";
   for (const id of ["previous", "next", "fit", "actual", "export-note"])
     $<HTMLButtonElement>(id).disabled = !doc || (id === "export-note" && !!doc.choices.length);
-  for (const id of ["fit", "actual", "zoom"])
-    $(id).hidden = !!doc && isVideo(doc.item);
-  if (doc) {
-    updateMedia(doc);
-    if (commitMedia) commitMedia();
-  } else mediaView.clear(message);
+  if (doc) commitMedia?.();
+  else mediaView.clear(message);
   $("note-empty").querySelector("p")!.textContent = message;
   $("reading").scrollTop = 0;
   updateMode();
@@ -293,6 +290,7 @@ async function flush(drain = true): Promise<void> {
       saveBlocked = false;
       $("save-state").textContent = inputPending || needsSave(doc) ? "待保存" : "已保存";
       updateMedia(doc);
+      updateNoteImages();
       clearError();
     } catch (error) {
       saveBlocked = true;
@@ -588,6 +586,7 @@ function editImage(operation: () => Promise<EagleItem | undefined | void>) {
     current.item = updated;
     current.members = current.members.map(item => item.id === updated.id ? updated : item);
     updateMedia(current);
+    updateNoteImages();
     groupView.refreshThumbnail(updated);
   });
 }

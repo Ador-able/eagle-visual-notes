@@ -97,7 +97,7 @@ try {
   assert(await page.locator('#image').isHidden());
   const video = await page.locator('#video').boundingBox(), stage = await page.locator('#media-stage').boundingBox();
   assert(Math.abs(video.width - stage.width) <= 1, '图片容器不挤占视频空间');
-  await control('select', ['横图']); await page.waitForFunction(() => document.querySelector('#image').alt === '横图');
+  await control('select', ['横图']); await page.waitForFunction(() => document.querySelector('#image')?.alt === '横图');
   await painted(); await centered('视频切回图片');
   await zoomAt(await point(), -120, '视频切回图片缩放');
   assert.deepEqual(errors, []);

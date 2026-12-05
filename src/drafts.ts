@@ -1,6 +1,5 @@
-import { isMedia } from "./shared";
 import { serializeNote } from "./note-group";
-import { needsSave, requireLibrary, type NoteDocument } from "./storage";
+import { needsSave, noteSnapshot, readMediaMembers, type NoteDocument } from "./storage";
 
 const prefix = "visual-notes-draft:";
 const keys = new WeakMap<NoteDocument, string>();
@@ -27,9 +26,7 @@ export async function loadDraft(library: string, selected: EagleItem[]): Promise
   for (const key of Object.keys(localStorage).filter(key => key.startsWith(prefix))) {
     const draft: Draft = JSON.parse(localStorage.getItem(key)!);
     if (draft.library !== library || !selected.every(item => draft.memberIds.includes(item.id))) continue;
-    const found = await eagle.item.get({ ids: draft.memberIds });
-    requireLibrary(library);
-    const members = draft.memberIds.map(id => found.find(item => item.id === id)).filter((item): item is EagleItem => !!item && isMedia(item));
+    const members = await readMediaMembers(library, draft.memberIds);
     if (!members.length) return null;
     const annotation = serializeNote(draft.text, draft.group);
     if (!draft.clearIds.length && members.every(item => item.annotation === annotation)) {
@@ -38,7 +35,7 @@ export async function loadDraft(library: string, selected: EagleItem[]): Promise
     }
     const doc: NoteDocument = {
       ...draft, members, item: members.find(item => item.id === selected[0].id) || members[0],
-      syncRequired: true, choices: [], snapshot: JSON.stringify(members.map(item => [item.id, item.annotation || ""])),
+      syncRequired: true, choices: [], snapshot: noteSnapshot(members),
     };
     keys.set(doc, key);
     return doc;

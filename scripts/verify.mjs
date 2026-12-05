@@ -336,6 +336,13 @@ try {
   const video = page.locator('#video');
   await video.waitFor();
   await until(async () => video.evaluate(v => v.readyState >= 2 && v.videoWidth === 320), 'MP4 首帧解码');
+  assert(await video.evaluate(player => {
+    const bounds = player.getBoundingClientRect();
+    const stage = player.closest('#media-stage').getBoundingClientRect();
+    const left = bounds.left - stage.left;
+    const right = stage.right - bounds.right;
+    return left >= -1 && right >= -1 && Math.abs(left - right) <= 1;
+  }), '从图片切换到视频后，播放器应水平居中且完整显示');
   assert(await video.evaluate(v => v.controls && v.paused && v.currentTime === 0));
   assert(await page.locator('#fit').isHidden());
   assert.match(await page.locator('#reading').innerText(), /动态构图/);
@@ -348,7 +355,7 @@ try {
   assert.equal(await video.evaluate(v => v.volume), 0.35);
   await mkdir('artifacts/verification', { recursive: true });
   await control('capture', path.resolve('artifacts/verification/workbench-video.png'));
-  pass('真实 H.264/AAC MP4 可解码、播放、暂停、定位与调音量，含空格和井号的文件路径可读取');
+  pass('切换视频后播放器居中显示，真实 H.264/AAC MP4 可解码、播放、暂停、定位与调音量，含空格和井号的文件路径可读取');
 
   await video.evaluate(v => v.play());
   await control('hide');

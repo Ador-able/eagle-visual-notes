@@ -1,8 +1,17 @@
 import Panzoom, { type PanzoomObject } from "@panzoom/panzoom";
-import { $, isVideo, nativeImageExtensions } from "./shared";
+import { $ } from "./shared";
+import { isVideo, supportsNativeImage } from "./media-formats";
 import { fileURL } from "./files";
 import { inspectImage, readRotationMode, transform, writeImageEdit, type ImageEdit } from "./image-edit";
 import { ImageCrop } from "./image-crop";
+
+interface ImagePreview {
+  img: HTMLImageElement;
+  surface: HTMLDivElement;
+  item: EagleItem;
+  library: string;
+  mtime: number;
+}
 
 export class MediaView {
   private panzoom: PanzoomObject | null = null;
@@ -10,16 +19,14 @@ export class MediaView {
   private edge = false;
   private orientation: ImageEdit = { degrees: 0, mirrored: false };
   private crop = new ImageCrop();
-  private item?: EagleItem;
-  private library = "";
-  private mtime = 0;
+  private image?: ImagePreview;
   private generation = 0;
   private width = 0;
   private height = 0;
   private video: HTMLVideoElement | null = null;
   constructor(
     private stage: HTMLElement,
-    private img: HTMLImageElement,
+    private imageFrame: HTMLElement,
     private label: HTMLElement,
     private message: HTMLElement,
     private openMedia: HTMLButtonElement,
@@ -41,7 +48,6 @@ export class MediaView {
   }
   clear(message = "") {
     this.generation++;
-    this.item = undefined;
     this.crop.close();
     $("media-options-toggle").setAttribute("aria-expanded", "false");
     $("image-tools").hidden = true;
@@ -49,8 +55,10 @@ export class MediaView {
     this.orientation = { degrees: 0, mirrored: false };
     this.panzoom?.destroy();
     this.panzoom = null;
-    this.img.hidden = true;
-    this.img.removeAttribute("src");
+    this.image?.img.removeAttribute("src");
+    // 移除原尺寸的缩放面，切到视频时图片外框不占空间。
+    this.imageFrame.replaceChildren();
+    this.image = undefined;
     if (this.video) {
       // 解除文件引用，切换素材后不继续解码或播放声音。
       this.video.pause();
@@ -92,12 +100,12 @@ export class MediaView {
         video.src = fileURL(item.filePath);
       };
     }
-    let preview = !nativeImageExtensions.has(item.ext.toLowerCase());
+    const ext = item.ext.toLowerCase();
+    let preview = !supportsNativeImage(ext);
     const nextImage = new Image();
     nextImage.id = "image";
     nextImage.draggable = false;
     nextImage.alt = item.name;
-    const ext = item.ext.toLowerCase();
     const editable = !preview && ["jpg", "jpeg", "png", "webp", "bmp", "avif"].includes(ext);
     const info = editable ? await inspectImage(item.filePath, ext).catch(() => null) : null;
     nextImage.src = fileURL(preview ? item.thumbnailPath : item.filePath) + (info ? "?v=" + info.mtime : "");
@@ -122,29 +130,25 @@ export class MediaView {
         return;
       }
       this.clear();
-      this.width = nextImage.naturalWidth;
-      this.height = nextImage.naturalHeight;
+      const surface = document.createElement("div");
+      surface.id = "image-surface";
+      surface.append(nextImage);
+      surface.addEventListener("panzoomchange", () => this.updateLabel());
+      nextImage.style.width = `${nextImage.naturalWidth}px`;
+      nextImage.style.height = `${nextImage.naturalHeight}px`;
+      const image = { img: nextImage, surface, item, library, mtime: info?.mtime || 0 };
+      this.image = image;
+      this.layoutImage(image);
       this.fitMode = true;
       const scale = this.fitScale();
-      nextImage.style.width = `${this.width}px`;
-      nextImage.style.height = `${this.height}px`;
-      this.item = item;
-      this.library = library;
-      this.mtime = info?.mtime || 0;
+      surface.style.transform = `scale(${scale})`;
       $("image-tools").hidden = false;
       for (const id of ["flip", "rotate", "crop"]) {
         const button = $<HTMLButtonElement>(id);
         button.hidden = !editable || (id === "crop" && ext === "bmp");
         button.disabled = preview || !info || info.animated || (ext === "avif" && id !== "flip");
       }
-      const surface = document.createElement("div");
-      surface.id = "image-surface";
-      surface.append(nextImage);
-      surface.addEventListener("panzoomchange", () => this.updateLabel());
-      this.img.parentElement!.replaceWith(surface);
-      this.img = nextImage;
-      this.layoutImage();
-      surface.style.transform = `scale(${scale})`;
+      this.imageFrame.append(surface);
       this.message.textContent = preview ? "当前格式显示 Eagle 预览图" : "";
       this.panzoom = Panzoom(surface, {
         startScale: scale,
@@ -161,53 +165,54 @@ export class MediaView {
   pause() {
     this.video?.pause();
   }
-  private layoutImage() {
+  private layoutImage({ img, surface }: ImagePreview) {
     const { degrees, mirrored } = this.orientation;
     const swapped = degrees % 180 !== 0;
-    this.width = swapped ? this.img.naturalHeight : this.img.naturalWidth;
-    this.height = swapped ? this.img.naturalWidth : this.img.naturalHeight;
-    const surface = this.img.parentElement!;
+    this.width = swapped ? img.naturalHeight : img.naturalWidth;
+    this.height = swapped ? img.naturalWidth : img.naturalHeight;
     surface.style.width = this.width + "px";
     surface.style.height = this.height + "px";
-    this.img.style.transform = `translate(-50%, -50%) rotate(${degrees}deg) scaleX(${mirrored ? -1 : 1})`;
+    img.style.transform = `translate(-50%, -50%) rotate(${degrees}deg) scaleX(${mirrored ? -1 : 1})`;
   }
   async orient(op: "rotate" | "flip", reverse: boolean) {
-    if (!this.item) return;
+    const image = this.image;
+    if (!image) return;
     const edit = transform(this.orientation, op, reverse);
-    if (await readRotationMode() === "write") return this.persist(edit, false);
+    if (await readRotationMode() === "write") return this.persist(image, edit, false);
     this.orientation = edit;
-    this.layoutImage();
+    this.layoutImage(image);
     if (this.fitMode) this.fit();
   }
   startCrop() {
-    if (!this.item) return;
+    if (!this.image) return;
     $("media-options-toggle").setAttribute("aria-expanded", "false");
-    this.crop.open(this.img, this.orientation);
+    this.crop.open(this.image.img, this.orientation);
     $("image-tools").hidden = true;
     $("crop-width").focus();
   }
   cancelCrop() {
     this.crop.close();
-    $("image-tools").hidden = !this.item;
+    $("image-tools").hidden = !this.image;
     ($("crop").getClientRects().length ? $("crop") : $("media-options-toggle")).focus();
   }
   async saveCrop(copy: boolean) {
     if (!this.crop.active) return;
+    const image = this.image!;
     const edit = { ...this.orientation, crop: this.crop.selection() };
     if (!copy) {
       const dialog = await eagle.dialog.showMessageBox({ type: "question", message: "确认图片覆盖", detail: "操作后无法复原，确定覆盖原图吗？", buttons: ["取消", "保存修改"], cancelId: 0, defaultId: 1 });
       if (dialog.response !== 1) return;
     }
-    const result = await this.persist(edit, copy);
+    const result = await this.persist(image, edit, copy);
     this.cancelCrop();
     return result;
   }
-  private async persist(edit: ImageEdit, copy: boolean) {
-    const item = this.item!;
-    await writeImageEdit(item, this.library, edit, copy, this.mtime);
-    if (copy || this.library !== eagle.library.path) return;
+  private async persist(image: ImagePreview, edit: ImageEdit, copy: boolean) {
+    const { item, library, mtime } = image;
+    await writeImageEdit(item, library, edit, copy, mtime);
+    if (copy || library !== eagle.library.path) return;
     const updated = await eagle.item.getById(item.id);
-    if (!updated || this.item !== item || this.library !== eagle.library.path) return;
+    if (!updated || this.image !== image || library !== eagle.library.path) return;
     const commit = await this.prepare(updated);
     commit();
     return updated;

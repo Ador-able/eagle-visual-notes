@@ -1,5 +1,5 @@
 import { promises as fs } from "fs";
-import { isMedia } from "./shared";
+import { isMedia } from "./media-formats";
 import { writeText } from "./files";
 import { randomUUID } from "crypto";
 import { parseNote, serializeNote, type NoteGroup } from "./note-group";
@@ -17,14 +17,23 @@ export interface NoteDocument {
   choices: { item: EagleItem; text: string }[];
   snapshot: string;
 }
-export function requireLibrary(library: string) {
+function requireLibrary(library: string) {
   if (library !== eagle.library.path)
     throw new Error(
       "注释尚未保存，所属素材库已切换。请切回原素材库后重试保存。",
     );
 }
-function noteSnapshot(items: EagleItem[]) {
+export function noteSnapshot(items: EagleItem[]) {
   return JSON.stringify(items.map(item => [item.id, item.annotation || ""]));
+}
+
+// 组内顺序由成员 ID 决定，不能依赖 Eagle 返回素材的顺序。
+export async function readMediaMembers(library: string, ids: string[]): Promise<EagleItem[]> {
+  requireLibrary(library);
+  const found = await eagle.item.get({ ids });
+  requireLibrary(library);
+  const byId = new Map(found.map(item => [item.id, item]));
+  return ids.map(id => byId.get(id)).filter((item): item is EagleItem => !!item && isMedia(item));
 }
 
 export async function loadNote(library: string, selected: EagleItem[]): Promise<NoteDocument> {
@@ -38,10 +47,7 @@ export async function loadNote(library: string, selected: EagleItem[]): Promise<
     if (selected.some((item, index) => !group.items.includes(item.id) ||
       (notes[index].group && notes[index].group!.id !== group.id)))
       throw new Error("所选素材包含不同关联，请先移出原组，再选择需要共同分析的素材。");
-    const found = await eagle.item.get({ ids: [...group.items, ...(group.removed || [])] });
-    requireLibrary(library);
-    const byId = new Map(found.map(item => [item.id, item]));
-    members = group.items.map(id => byId.get(id)).filter((item): item is EagleItem => !!item && isMedia(item));
+    members = await readMediaMembers(library, group.items);
     // 移出意图随注释保存，重新打开任意成员都能继续完成清空。
     const linked = members.map(item => ({ item, note: parseNote(item.annotation || "", item.id) }));
     const related = linked.filter(({ note }) => note.group?.id === group.id);
@@ -76,11 +82,7 @@ export function needsSave(doc: NoteDocument) {
 // 全组完成后才推进基线；中途失败保留待写内容，重试跳过已经一致的成员。
 export async function saveNote(doc: NoteDocument) {
   if (!needsSave(doc)) return;
-  requireLibrary(doc.library);
-  const found = await eagle.item.get({ ids: doc.members.map(item => item.id) });
-  requireLibrary(doc.library);
-  const byId = new Map(found.map(item => [item.id, item]));
-  const members = doc.members.map(item => byId.get(item.id)).filter((item): item is EagleItem => !!item && isMedia(item));
+  const members = await readMediaMembers(doc.library, doc.members.map(item => item.id));
   if (!members.length) throw new Error("素材已不存在或已被移入回收站，无法保存注释。");
   if (!doc.group && members.length !== doc.members.length) throw new Error("素材已不存在，无法保存注释。");
   doc.members = members;
